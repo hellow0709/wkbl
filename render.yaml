@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: wkbl-link-studio
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn --threads 4 --timeout 90 app:app
+    envVars:
+      - key: TURSO_DATABASE_URL
+        value: libsql://urll-joeunday.aws-ap-northeast-1.turso.io
+      - key: TURSO_AUTH_TOKEN
+        sync: false
