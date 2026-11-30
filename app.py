@@ -7,7 +7,7 @@ from functools import wraps
 import secrets
 
 import requests
-from bs4 import BeautifulSoup, SoupStrainer
+from bs4 import BeautifulSoup
 from flask import Flask, request, jsonify, render_template
 
 app = Flask(__name__)
@@ -92,28 +92,47 @@ def generate():
         return jsonify(success=False, error='아이디와 비밀번호를 입력해주세요.'), 400
     try:
         with requests.Session() as session:
-            response = session.post('https://www.wkbl.or.kr/member/login/login_v2_proc.asp', data={'moveurl':'/ticket/ticketing.asp', 'user_id':user_id, 'user_pwd':user_pwd}, timeout=15)
-            response.raise_for_status()
-            if '비밀번호가 일치하지 않습니다' in response.text:
-                return jsonify(success=False, error='비밀번호를 확인해주세요.'), 401
-            response = session.get('https://www.wkbl.or.kr/ticket/ticketing.asp', timeout=15)
-            response.raise_for_status()
-            soup = BeautifulSoup(response.text, 'html.parser', parse_only=SoupStrainer(class_='btn_my_reserve'))
-            el = soup.select_one('.btn_my_reserve')
-            obj = json.loads(el.get('data-obj') or '{}') if el else {}
-            partner, member = obj.get('partnerNo'), obj.get('memberIdEnc')
-            if not all(isinstance(x, str) and x for x in (partner, member)):
-                return jsonify(success=False, error='예약 정보를 찾지 못했습니다. 로그인 상태를 확인해주세요.'), 400
-            url = 'https://facility.ticketlink.co.kr/facility/direct/member/reserve?' + urlencode({'partnerNo':unquote(partner), 'memberIdEnc':unquote(member)})
-        updated = datetime.now(timezone.utc).isoformat()
-        db('INSERT INTO presets VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET url=excluded.url, updated_at=excluded.updated_at', (user_id,url,updated))
-        return jsonify(success=True, user_id=user_id, url=url, updated_at=updated)
-    except requests.RequestException:
-        return jsonify(success=False, error='WKBL 서버 통신에 실패했습니다.'), 502
-    except (ValueError, TypeError, AttributeError):
-        return jsonify(success=False, error='예약 정보 해석에 실패했습니다.'), 502
+            login_url = "https://www.wkbl.or.kr/member/login/login_v2_proc.asp"
+            payload = {"moveurl": "", "user_id": user_id, "user_pwd": user_pwd}
+            resp = session.post(login_url, data=payload, timeout=15)
+            resp.raise_for_status()
+            if "비밀번호가 일치하지 않습니다" in resp.text:
+                return jsonify(success=False, error="로그인 실패: 비밀번호를 확인해주세요."), 401
+
+            ticket_url = "https://www.wkbl.or.kr/ticket/ticketing.asp"
+            resp = session.get(ticket_url, timeout=15)
+            resp.raise_for_status()
+            soup = BeautifulSoup(resp.text, "html.parser")
+            el = soup.select_one(".btn_my_reserve")
+            if not el:
+                return jsonify(success=False, error="예약 버튼을 찾지 못했습니다. 로그인 상태나 사이트 구조를 확인해주세요."), 400
+            raw_data = el.get("data-obj")
+            if not raw_data:
+                return jsonify(success=False, error="예약 버튼에 계정 정보가 없습니다."), 400
+            obj = json.loads(raw_data)
+            partner_no = obj.get("partnerNo")
+            member_id_enc = obj.get("memberIdEnc")
+            if not all(isinstance(x, str) and x for x in (partner_no, member_id_enc)):
+                return jsonify(success=False, error="partnerNo 또는 memberIdEnc 값이 없습니다."), 400
+            params = {"partnerNo": unquote(partner_no), "memberIdEnc": unquote(member_id_enc)}
+            base_url = "https://facility.ticketlink.co.kr/facility/direct/member/reserve"
+            final_url = base_url + "?" + urlencode(params)
+    except requests.Timeout:
+        return jsonify(success=False, error="WKBL 서버 응답 시간이 초과되었습니다."), 504
+    except requests.RequestException as exc:
+        app.logger.warning("WKBL 요청 실패: %s", type(exc).__name__)
+        return jsonify(success=False, error="WKBL 서버 통신에 실패했습니다."), 502
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return jsonify(success=False, error="WKBL 예약 정보를 해석하지 못했습니다."), 502
+
+    updated = datetime.now(timezone.utc).isoformat()
+    saved = True
+    try:
+        db("INSERT INTO presets (user_id, url, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET url=excluded.url, updated_at=excluded.updated_at", (user_id, final_url, updated))
     except DatabaseError:
-        return jsonify(success=False, error='프리셋 저장에 실패했습니다.'), 500
+        saved = False
+        app.logger.warning("Turso preset save failed")
+    return jsonify(success=True, user_id=user_id, url=final_url, updated_at=updated, saved=saved)
 
 if __name__ == '__main__':
     app.run(host='127.0.0.1', port=int(os.environ.get('PORT', 5000)), debug=False)

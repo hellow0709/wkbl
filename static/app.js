@@ -16,8 +16,9 @@ async function loadPresets() {
     try {
         const res = await fetch('/api/presets', {cache:'no-store'});
         if (!res.ok) throw Error();
-        records = new Map((await res.json()).map(r => [r.user_id, r]));
-        renderPresets();
+        const rows = await res.json();
+        for (const r of rows) if (!records.has(r.user_id)) records.set(r.user_id, r);
+        renderPresets($('preset').value);
     } catch { toast('프리셋을 불러오지 못했습니다.'); }
 }
 function showResult(record, label) {
@@ -62,8 +63,8 @@ form.addEventListener('submit', async event => {
         const res = await fetch('/api/generate',{method:'POST',body});
         const data = await res.json();
         if (!res.ok || !data.success) throw Error(data.error || '생성 실패');
-        records.set(data.user_id,data); renderPresets(data.user_id);
-        showResult(data, '생성 및 저장 완료 · ' + ((performance.now()-start)/1000).toFixed(2) + '초');
+        if (data.saved) { records.set(data.user_id,data); renderPresets(data.user_id); }
+        showResult(data, (data.saved ? '생성 및 저장 완료 · ' : 'URL 생성 완료 (DB 저장 실패) · ') + ((performance.now()-start)/1000).toFixed(2) + '초');
         $('loading').hidden = true; await copyURL();
     } catch(e) { $('error').textContent = e.message; $('error').hidden = false; }
     finally {
